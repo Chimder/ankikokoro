@@ -1,0 +1,23 @@
+services:
+  kokoro:
+    image: hwdsl2/kokoro-server:latest
+    container_name: kokoro
+    restart: unless-stopped
+
+    ports:
+      - "8880:8880"
+
+    volumes:
+      - kokoro-data:/var/lib/kokoro
+  ollama:
+    image: ollama/ollama
+    container_name: ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    restart: unless-stopped
+
+volumes:
+  kokoro-data:
+  ollama_data:
