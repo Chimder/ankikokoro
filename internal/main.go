@@ -33,7 +33,7 @@ type Card struct {
 }
 
 func main() {
-	os.MkdirAll(mediaDir, os.ModePerm)
+	// os.MkdirAll(mediaDir, os.ModePerm)
 
 	out, err := os.Create("anki_import.tsv")
 	if err != nil {
@@ -58,15 +58,26 @@ func main() {
 		}
 		c := deck[i]
 
+		// audio, err := FetchAudio(client, c.Word)
+		// if err != nil {
+		// 	fmt.Printf("skip: %v\n", err)
+		// 	continue
+		// }
+
+		fileName := fmt.Sprintf("s_%s.mp3", strings.ToLower(strings.TrimSpace(c.Word)))
+
+		// os.WriteFile(filepath.Join(mediaDir, fileName), audio, 0644)
+		// err = w.Write([]string{c.Word, c.Back, fmt.Sprintf("[sound:%s]", fileName)})
 		examples := formatList(c.Examples)
-		phrases := strings.Join(c.Phrases, ", ")
+		// phrases := strings.ToLower(strings.Join(c.Phrases, ", "))
 
 		err = w.Write([]string{
 			c.Word,
 			c.Back,
 			c.Definition,
 			examples,
-			phrases,
+			// phrases,
+			fmt.Sprintf("[sound:%s]", fileName),
 		})
 		if err != nil {
 			fmt.Printf("err write [%s]: %v\n", c.Word, err)
@@ -93,52 +104,67 @@ func formatList(items []string) string {
 }
 
 type OllamaRequest struct {
-	Model  string `json:"model"`
-	Prompt string `json:"prompt"`
-	Stream bool   `json:"stream"`
-	Format string `json:"format,omitempty"`
+	Model   string `json:"model"`
+	Prompt  string `json:"prompt"`
+	Stream  bool   `json:"stream"`
+	Format  string `json:"format,omitempty"`
+	Think   bool   `json:"think"`
+	Context []int  `json:"context"`
 }
 
 type OllamaResponse struct {
 	Response string `json:"response"`
 }
 
-func cleanJSON(raw string) string {
-	raw = strings.TrimSpace(raw)
-	raw = strings.TrimPrefix(raw, "```json")
-	raw = strings.TrimPrefix(raw, "```")
-	raw = strings.TrimSuffix(raw, "```")
-	return strings.TrimSpace(raw)
-}
-
 func GetWordCard(c *Card) error {
 	reqBody := OllamaRequest{
-		Model:  "qwen3:8b",
-		Prompt: buildPrompt(c.Word),
-		Stream: false,
-		Format: "json",
+		Model:   "qwen2.5:7b",
+		Prompt:  buildPrompt(c.Word),
+		Stream:  false,
+		Format:  "json",
+		Think:   false,
+		Context: []int{},
 	}
 
-	body, _ := json.Marshal(reqBody)
+	body, err := json.Marshal(reqBody)
+	if err != nil {
+		return fmt.Errorf("marshal request: %w", err)
+	}
+
 	resp, err := http.Post(ollamaURL, "application/json", bytes.NewBuffer(body))
 	if err != nil {
 		return fmt.Errorf("err run ollama: %w", err)
 	}
 	defer resp.Body.Close()
 
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("read ollama response: %w", err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("ollama http %s: %s", resp.Status, string(respBody))
+	}
 
 	var ollamaResp OllamaResponse
 	if err := json.Unmarshal(respBody, &ollamaResp); err != nil {
-		return fmt.Errorf("err unmarshal ollama: %w", err)
+		return fmt.Errorf("err unmarshal ollama: %w; body=%s", err, string(respBody))
 	}
 
-	cleaned := cleanJSON(ollamaResp.Response)
+	data := strings.TrimSpace(ollamaResp.Response)
+
+	data = strings.TrimPrefix(data, "```json")
+	data = strings.TrimPrefix(data, "```")
+	data = strings.TrimSuffix(data, "```")
+	data = strings.TrimSpace(data)
+
+	if !json.Valid([]byte(data)) {
+		return fmt.Errorf("invalid JSON for %q: %q", c.Word, data)
+	}
 
 	var wordData WordData
-	if err := json.Unmarshal([]byte(cleaned), &wordData); err != nil {
-		fmt.Printf("RAW [%s]: %s\n", c.Word, ollamaResp.Response)
-		return fmt.Errorf("err unmarshal wordData: %w", err)
+	if err := json.Unmarshal([]byte(data), &wordData); err != nil {
+		return fmt.Errorf("err unmarshal wordData: %w; data=%q", err, data)
 	}
 
 	if wordData.Definition == "" {
@@ -147,48 +173,62 @@ func GetWordCard(c *Card) error {
 	if len(wordData.Examples) == 0 {
 		return fmt.Errorf("empty exmp [%s]", c.Word)
 	}
-	if len(wordData.Phrases) == 0 {
-		return fmt.Errorf("empty phr [%s]", c.Word)
-	}
+	// if len(wordData.Phrases) == 0 {
+	// 	return fmt.Errorf("empty phr [%s]", c.Word)
+	// }
 
 	c.Definition = strings.Trim(wordData.Definition, `"`)
 	c.Examples = wordData.Examples
-	c.Phrases = wordData.Phrases
+	// c.Phrases = wordData.Phrases
 
 	return nil
 }
 
 func buildPrompt(word string) string {
-	return fmt.Sprintf(`You are a dictionary API. Provide details for the English word or phrase: "%s".
-Return ONLY a valid JSON object. No markdown, no backticks, no conversational text.
+	isPhrasal := strings.Contains(word, " ")
 
-Expected JSON structure to fill:
+	phrasalHint := ""
+	if isPhrasal {
+		phrasalHint = fmt.Sprintf(`
+PHRASAL VERB NOTE for "%s":
+- Conjugate freely: use all natural forms across the 7 sentences.
+- Cover different tenses and subjects: present, past, negative, question forms.
+  GOOD variety: "go ahead", "went ahead", "going ahead", "didn't go ahead", "shall we go ahead"
+- Every sentence MUST contain a recognisable form of "%s".
+`, word, word)
+	}
+
+	return fmt.Sprintf(`You are a dictionary API. Your ONLY task is to generate data for: "%s".
+
+CRITICAL FOCUS RULE: Every example sentence MUST contain "%s" (or its conjugated form).
+You are strictly forbidden from using words or phrases belonging to any other dictionary entry.
+If you catch yourself writing about anything other than "%s" — stop and rewrite it.
+%s
+Return ONLY this JSON structure filled with real data for "%s":
 {
-  "definition": "Short, clear definition in simple English (1 sentence)",
-  "examples": [
-    "Short casual sentence 1",
-    "Short casual sentence 2",
-    "Short casual sentence 3",
-    "Short casual sentence 4",
-    "Short casual sentence 5"
-  ],
-  "phrases": [
-    "Short phrase 1",
-    "Short phrase 2",
-    "Short phrase 3",
-    "Short phrase 4",
-    "Short phrase 5"
-  ]
+  "definition": "...",
+  "examples": ["...", "...", "...", "...", "...", "...", "..."]
 }
 
-Strict Rules:
-1. Do NOT copy the placeholder text. Generate actual data for "%s".
-2. "definition" must be a simple, brief explanation.
-3. MANDATORY: Every single sentence in "examples" MUST explicitly contain the target word/phrase "%s" (or its naturally conjugated form). You are strictly forbidden from replacing it with synonyms or related expressions. Sentences must be short and casual (4-8 words).
-4. MANDATORY: Every single item in "phrases" MUST be a natural 2-4 word collocation or expression that explicitly includes the target word/phrase "%s" itself. No synonyms allowed.
-5. Diversity Rule: "examples" and "phrases" must be different. Do NOT just turn the items from your "phrases" list into full sentences for your "examples" list. Use different nouns, verbs, and contexts for each list.
-6. Grammar & Conjugation Rule: You CAN and SHOULD conjugate verbs naturally. For example, for "be supposed to" use "I'm supposed to", "was supposed to"; for "bring up" use "brought up", "bringing up"; for "go ahead" use "go ahead", "went ahead". The word must be present, but grammatically correct.
-7. Output ONLY the raw JSON, nothing else.`, word, word, word, word)
+Rules:
+1. DEFINITION — 1 sentence, max 15 words, plain simple English. No jargon.
+
+2. EXAMPLES — exactly 7 sentences, each containing "%s" in a grammatically correct form.
+   - Conjugate freely to match tense and subject.
+   - The root form of "%s" must be clearly recognisable in every sentence.
+   - Cover varied contexts: work, home, relationships, everyday situations.
+   - Forbidden: synonyms, related expressions, words from other dictionary entries.
+   - Length: 5-10 words per sentence. Tone: casual, everyday speech.
+
+3. OUTPUT — raw JSON only. No explanation, no markdown, no backticks.`,
+		word,
+		word,
+		word,
+		phrasalHint,
+		word,
+		word,
+		word,
+	)
 }
 
 func LoadDeck(filename string) ([]Card, error) {
