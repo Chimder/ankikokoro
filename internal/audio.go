@@ -16,7 +16,7 @@ type AudioRequest struct {
 	Speed          float64 `json:"speed"`
 }
 
-func FetchAudio(client *http.Client, word string) ([]byte, error) {
+func FetchAudio(word string) ([]byte, error) {
 	body, _ := json.Marshal(AudioRequest{
 		Model:          "kokoro",
 		Input:          word,

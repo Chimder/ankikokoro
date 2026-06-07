@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -33,7 +34,7 @@ type Card struct {
 }
 
 func main() {
-	// os.MkdirAll(mediaDir, os.ModePerm)
+	os.MkdirAll(mediaDir, os.ModePerm)
 
 	out, err := os.Create("anki_import.tsv")
 	if err != nil {
@@ -51,34 +52,34 @@ func main() {
 	}
 
 	for i := range deck {
-		err := GetWordCard(&deck[i])
-		if err != nil {
-			fmt.Printf("skip [%s]: %v\n", deck[i].Word, err)
-			continue
-		}
-		c := deck[i]
-
-		// audio, err := FetchAudio(client, c.Word)
+		// err := GetWordCard(&deck[i])
 		// if err != nil {
-		// 	fmt.Printf("skip: %v\n", err)
+		// 	fmt.Printf("skip [%s]: %v\n", deck[i].Word, err)
 		// 	continue
 		// }
+		c := deck[i]
+
+		audio, err := FetchAudio(c.Word)
+		if err != nil {
+			fmt.Printf("skip: %v\n", err)
+			continue
+		}
 
 		fileName := fmt.Sprintf("s_%s.mp3", strings.ToLower(strings.TrimSpace(c.Word)))
 
-		// os.WriteFile(filepath.Join(mediaDir, fileName), audio, 0644)
-		// err = w.Write([]string{c.Word, c.Back, fmt.Sprintf("[sound:%s]", fileName)})
-		examples := formatList(c.Examples)
+		os.WriteFile(filepath.Join(mediaDir, fileName), audio, 0644)
+		err = w.Write([]string{c.Word, c.Back, fmt.Sprintf("[sound:%s]", fileName)})
+		// examples := formatList(c.Examples)
 		// phrases := strings.ToLower(strings.Join(c.Phrases, ", "))
 
-		err = w.Write([]string{
-			c.Word,
-			c.Back,
-			c.Definition,
-			examples,
-			// phrases,
-			fmt.Sprintf("[sound:%s]", fileName),
-		})
+		// err = w.Write([]string{
+		// 	c.Word,
+		// 	c.Back,
+		// 	// c.Definition,
+		// 	// examples,
+		// 	// phrases,
+		// 	fmt.Sprintf("[sound:%s]", fileName),
+		// })
 		if err != nil {
 			fmt.Printf("err write [%s]: %v\n", c.Word, err)
 		}
